@@ -1,7 +1,8 @@
 const {createClient} = require('redis');
+const config = require('../config/config');
 
 const redisClient = createClient({
-  url: process.env.REDIS_URL,
+  url: config.redis_url,
 });
 
 redisClient.on('error', (err) => {
@@ -9,6 +10,8 @@ redisClient.on('error', (err) => {
 });
 
 async function connectRedis() {
+  console.log('connecting to Redis');
+
   await redisClient.connect();
   console.log('Redis connected');
 }

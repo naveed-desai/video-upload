@@ -1,6 +1,6 @@
 require('dotenv').config();
 
-module.exports.config = {
+module.exports = {
   port: process.env.PORT,
   redis_url: process.env.REDIS_URL,
 
