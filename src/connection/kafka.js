@@ -1,14 +1,14 @@
 const {Kafka} = require('kafkajs');
-
+const config = require('../config/config');
 const kafka = new Kafka({
   clientId: 'large-file-upload',
-  brokers: [process.env.KAFKA_BROKER],
+  brokers: [config.kafka_broker],
 });
 
 const producer = kafka.producer();
 
 const consumer = kafka.consumer({
-  groupId: process.env.KAFKA_GROUP,
+  groupId: config.kafka_group,
 });
 
 module.exports = {

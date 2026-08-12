@@ -5,44 +5,43 @@ const config = require('../config/config');
 
 const {redisClient} = require('../connection/redis');
 
-const sourcePath = path.join(__dirname, '../../source/video.mp4');
-
-const CHUNK_SIZE = Number(config.chunk_size);
+const getChunkSize = () => Number(config.chunk_size) || 5242880;
 
 const uploadVideo = async (req, res) => {
   try {
-    if (!fs.existsSync(sourcePath)) {
-      return res.status(404).json({
-        success: false,
-        message: 'Source video not found',
-      });
+    let filePath;
+    let fileName;
+    let fileSize;
+
+    if (req.files && req.files.length > 0) {
+      const file = req.files[0];
+      filePath = file.path;
+      fileName = file.originalname;
+      fileSize = file.size;
     }
-
-    const stats = fs.statSync(sourcePath);
-
-    const fileSize = stats.size;
-
-    const totalChunks = Math.ceil(fileSize / CHUNK_SIZE);
+    const chunkSize = getChunkSize();
+    const totalChunks = Math.ceil(fileSize / chunkSize);
 
     const uploadId = crypto.randomUUID();
     await redisClient.hSet(`upload:${uploadId}`, {
       uploadId,
-      fileName: 'video.mp4',
-      sourcePath,
-      fileSize,
-      chunkSize: CHUNK_SIZE,
-      totalChunks,
-      processedChunks: 0,
-      status: 'started',
+      fileName,
+      sourcePath: filePath,
+      fileSize: String(fileSize),
+      chunkSize: String(chunkSize),
+      totalChunks: String(totalChunks),
+      processedChunks: '0',
+      status: 'uploaded',
     });
+
     return res.status(200).json({
       success: true,
       uploadId,
-      fileName: 'video.mp4',
+      fileName,
       fileSize,
-      chunkSize: CHUNK_SIZE,
+      chunkSize,
       totalChunks,
-      status: 'started',
+      status: 'uploaded',
     });
   } catch (error) {
     console.error(error);
@@ -54,11 +53,28 @@ const uploadVideo = async (req, res) => {
   }
 };
 
-const getVideoDetails = (req, res) => {
-  res.status(200).json({
-    success: true,
-    data: 'the video',
-  });
+const getVideoDetails = async (req, res) => {
+  try {
+    const {uploadId} = req.query;
+    if (uploadId) {
+      const data = await redisClient.hGetAll(`upload:${uploadId}`);
+      if (!data || Object.keys(data).length === 0) {
+        return res.status(404).json({
+          success: false,
+          message: 'Video upload details not found',
+        });
+      }
+      return res.status(200).json({
+        success: true,
+        data,
+      });
+    }
+  } catch (error) {
+    res.status(500).json({
+      success: false,
+      message: error.message,
+    });
+  }
 };
 
 module.exports = {uploadVideo, getVideoDetails};
