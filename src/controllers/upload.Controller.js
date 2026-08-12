@@ -2,90 +2,147 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const {redisClient} = require('../connection/redis');
+const {sendVideoChunk} = require('../producer/video.producer');
 
 const config = require('../config/config');
 
 const uploadVideo = async (req, res) => {
   try {
     const uploadId = crypto.randomUUID();
+
     const totalBytes = Number(req.headers['content-length']);
-    const uploadDir = path.join(process.cwd(), 'uploads');
+
+    if (!totalBytes) {
+      return res.status(400).json({
+        success: false,
+        message: 'Content-Length header is required',
+      });
+    }
 
     const fileName = `video-${Date.now()}.mp4`;
-    const filePath = path.join(uploadDir, fileName);
 
-    const writeStream = fs.createWriteStream(filePath);
+    const CHUNK_SIZE = 5 * 1024;
+
+    const totalChunks = Math.ceil(totalBytes / CHUNK_SIZE);
+
+    let chunkNumber = 0;
     let uploadedBytes = 0;
+    let buffer = Buffer.alloc(0);
 
-    // Create upload record in Redis
-    redisClient.hSet(`upload:${uploadId}`, {
+    await redisClient.hSet(`upload:${uploadId}`, {
       uploadId,
       fileName,
       totalBytes: totalBytes.toString(),
       uploadedBytes: '0',
       percentage: '0',
       status: 'uploading',
+      totalChunks: totalChunks.toString(),
     });
 
     console.log('Upload started');
     console.log('Upload ID:', uploadId);
     console.log('Total bytes:', totalBytes);
+    console.log('Total chunks:', totalChunks);
 
-    req.on('data', (chunk) => {
-      uploadedBytes += chunk.length;
+    req.on('data', async (chunk) => {
+      req.pause();
 
-      const percentage = Math.round((uploadedBytes / totalBytes) * 100);
+      try {
+        buffer = Buffer.concat([buffer, chunk]);
 
-      // Update Redis
-      redisClient.hSet(`upload:${uploadId}`, {
-        uploadedBytes: uploadedBytes.toString(),
-        percentage: percentage.toString(),
-      });
-    });
+        while (buffer.length >= CHUNK_SIZE) {
+          const videoChunk = buffer.subarray(0, CHUNK_SIZE);
 
-    req.pipe(writeStream);
+          buffer = buffer.subarray(CHUNK_SIZE);
 
-    writeStream.on('finish', () => {
-      console.log('Video upload completed');
+          await sendVideoChunk({
+            uploadId,
+            chunkNumber,
+            totalChunks,
+            fileName,
+            chunk: videoChunk,
+          });
 
-      res.status(200).json({
-        success: true,
-        message: 'Video uploaded successfully',
-        uploadId,
-        fileName,
-        uploadedBytes: `${uploadedBytes} mb`,
-      });
-    });
+          chunkNumber++;
+        }
 
-    writeStream.on('error', (error) => {
-      console.error('File write error:', error);
+        req.resume();
+      } catch (error) {
+        console.error('Chunk processing error:', error);
 
-      if (!res.headersSent) {
-        res.status(500).json({
-          success: false,
-          message: 'Failed to save video',
-        });
+        req.destroy(error);
       }
     });
 
-    req.on('error', (error) => {
+    req.on('end', async () => {
+      try {
+        if (buffer.length > 0) {
+          await sendVideoChunk({
+            uploadId,
+            chunkNumber,
+            totalChunks,
+            fileName,
+            chunk: buffer,
+          });
+
+          uploadedBytes += buffer.length;
+          chunkNumber++;
+        }
+
+        await redisClient.hSet(`upload:${uploadId}`, {
+          uploadedBytes: uploadedBytes.toString(),
+          percentage: '100',
+          status: 'queued',
+        });
+
+        console.log('All chunks sent to Kafka');
+
+        res.status(200).json({
+          success: true,
+          message: 'Video upload queued successfully',
+          uploadId,
+          fileName,
+          totalBytes,
+          totalChunks,
+        });
+      } catch (error) {
+        console.error('Final chunk error:', error);
+
+        await redisClient.hSet(`upload:${uploadId}`, {
+          status: 'failed',
+        });
+
+        if (!res.headersSent) {
+          res.status(500).json({
+            success: false,
+            message: 'Failed to send video to Kafka',
+            uploadId,
+          });
+        }
+      }
+    });
+
+    req.on('error', async (error) => {
       console.error('Request stream error:', error);
 
-      writeStream.destroy();
+      await redisClient.hSet(`upload:${uploadId}`, {
+        status: 'failed',
+      });
 
       if (!res.headersSent) {
         res.status(500).json({
           success: false,
           message: 'Upload failed',
+          uploadId,
         });
       }
     });
   } catch (error) {
-    console.error('failed to upload video', error.message);
+    console.error('Upload error:', error);
 
     res.status(500).json({
       success: false,
-      message: error.message,
+      message: 'Something went wrong',
     });
   }
 };
@@ -93,7 +150,7 @@ const uploadVideo = async (req, res) => {
 const getUploadProgress = async (req, res) => {
   try {
     const {uploadId} = req.params;
-    
+
     const uploadData = await redisClient.hGetAll(`upload:${uploadId}`);
 
     if (!uploadData) {
@@ -124,11 +181,4 @@ const getUploadProgress = async (req, res) => {
   }
 };
 
-const getVideoDetails = (req, res) => {
-  res.status(200).json({
-    success: true,
-    data: 'the video',
-  });
-};
-
-module.exports = {uploadVideo, getUploadProgress, getVideoDetails};
+module.exports = {uploadVideo, getUploadProgress};
